@@ -34,8 +34,8 @@ public class ClipService extends Service {
     static volatile boolean running;
     static final String SAVE = "com.questclipper.SAVE", STOP = "com.questclipper.STOP";
 
-    private static final int W = 1920, H = 1080, FPS = 30, RATE = 48000;
-    private static final int VIDEO_BPS = 16_000_000, AUDIO_BPS = 192_000;
+    private static final int W = 1920, H = 1080, FPS = 60, RATE = 48000;
+    private static final int VIDEO_BPS = 30_000_000, AUDIO_BPS = 192_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
@@ -44,6 +44,7 @@ public class ClipService extends Service {
     private volatile MediaFormat videoFormat, audioFormat;
     private AudioRecord game, mic;
     private RingStore ring;
+    private ToneGenerator tone;
     private volatile boolean active, saving;
     private Thread videoThread, audioThread, voiceThread;
     private final ArrayBlockingQueue<short[]> speech = new ArrayBlockingQueue<>(100);
@@ -202,9 +203,15 @@ public class ClipService extends Service {
                          "[\"clip that\", \"clip it\", \"save that\", \"[unk]\"]")) {
                 while (active) {
                     short[] s = speech.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
-                    if (s == null || !rec.acceptWaveForm(s, s.length)) continue;
-                    String said = new JSONObject(rec.getResult()).optString("text");
-                    if (said.contains(Prefs.phrase(this))) save();
+                    if (s == null) continue;
+                    // React to the words as they arrive instead of waiting for a pause.
+                    String said = rec.acceptWaveForm(s, s.length)
+                            ? new JSONObject(rec.getResult()).optString("text")
+                            : new JSONObject(rec.getPartialResult()).optString("partial");
+                    if (said.contains(Prefs.phrase(this))) {
+                        save();
+                        rec.reset();
+                    }
                 }
             }
         } catch (InterruptedException ignored) {
@@ -230,11 +237,12 @@ public class ClipService extends Service {
         if (!active || saving) return;
         saving = true;
         int seconds = Prefs.seconds(this);
+        // Beep right away so you know it heard you; the file is written afterwards.
+        if (tone == null) tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 80);
+        tone.startTone(ToneGenerator.TONE_PROP_ACK, 200);
         new Thread(() -> {
             try {
                 write(seconds);
-                new ToneGenerator(AudioManager.STREAM_MUSIC, 80)
-                        .startTone(ToneGenerator.TONE_PROP_ACK, 200);
                 toast("Clip saved");
             } catch (Exception e) {
                 toast("Could not save: " + e.getMessage());
@@ -314,6 +322,7 @@ public class ClipService extends Service {
         for (AudioRecord r : new AudioRecord[]{game, mic}) if (r != null) r.release();
         for (MediaCodec c : new MediaCodec[]{video, audio}) if (c != null) c.release();
         if (ring != null) ring.close();
+        if (tone != null) tone.release();
         new File(getCacheDir(), "replay.bin").delete();
         super.onDestroy();
     }
