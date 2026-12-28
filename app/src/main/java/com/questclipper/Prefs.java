@@ -25,6 +25,13 @@ final class Prefs {
     static void setSize(Context c, int v) { p(c).edit().putInt("size", v).apply(); }
     static void setTall(Context c, boolean v) { p(c).edit().putBoolean("tall", v).apply(); }
 
+    /** 0 = whole picture, 1 = more up and down, 2 = zoomed in. */
+    static int view(Context c) { return p(c).getInt("view", 0); }
+    static void setView(Context c, int v) { p(c).edit().putInt("view", v).apply(); }
+    /** Milliseconds the sound is moved later (negative = earlier) in saved clips. */
+    static int offset(Context c) { return p(c).getInt("offset", 0); }
+    static void setOffset(Context c, int v) { p(c).edit().putInt("offset", v).apply(); }
+
     /** The voice engine only understands lowercase words. */
     static String clean(String s) {
         return s.toLowerCase(java.util.Locale.US).replaceAll("[^a-z' ]", " ")
