@@ -125,23 +125,31 @@ public class MainActivity extends Activity {
     private void settings() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(24), dp(8), dp(24), dp(8));
+        box.setPadding(dp(20), dp(8), dp(20), dp(8));
 
-        box.addView(text("Say this to save", 18));
-        RadioGroup phrases = new RadioGroup(this);
-        for (int i = 0; i < Prefs.PHRASES.length; i++) {
-            phrases.addView(radio(i, Prefs.PHRASES[i], Prefs.PHRASES[i].equals(Prefs.phrase(this))));
-        }
-        phrases.setOnCheckedChangeListener((gr, id) -> Prefs.setPhrase(this, Prefs.PHRASES[id]));
-        box.addView(phrases);
+        phraseSection(section(box, "Voice phrase"));
 
-        box.addView(text("Clip length", 18));
-        RadioGroup lengths = new RadioGroup(this);
+        LinearLayout length = section(box, "Clip length");
+        int chosen = 0;
         for (int i = 0; i < Prefs.SECONDS.length; i++) {
-            lengths.addView(radio(i, Prefs.LENGTHS[i], Prefs.SECONDS[i] == Prefs.seconds(this)));
+            if (Prefs.SECONDS[i] == Prefs.seconds(this)) chosen = i;
         }
-        lengths.setOnCheckedChangeListener((gr, id) -> Prefs.setSeconds(this, Prefs.SECONDS[id]));
-        box.addView(lengths);
+        length.addView(choices(Prefs.LENGTHS, chosen,
+                i -> Prefs.setSeconds(this, Prefs.SECONDS[i])));
+
+        LinearLayout quality = section(box, "Video quality");
+        chosen = 1;
+        for (int i = 0; i < Prefs.SIZES.length; i++) {
+            if (Prefs.SIZES[i] == Prefs.size(this)) chosen = i;
+        }
+        quality.addView(choices(new String[]{"720p", "1080p", "1440p"}, chosen,
+                i -> Prefs.setSize(this, Prefs.SIZES[i])));
+        quality.addView(note("Stop and start the replay to use a new quality."));
+
+        LinearLayout shape = section(box, "Video shape");
+        shape.addView(choices(new String[]{"Wide", "Tall"}, Prefs.tall(this) ? 1 : 0,
+                i -> Prefs.setTall(this, i == 1)));
+        shape.addView(note("Tall cuts off the sides. Stop and start the replay to change it."));
 
         ScrollView scroll = new ScrollView(this);
         scroll.addView(box);
@@ -150,13 +158,72 @@ public class MainActivity extends Activity {
                 .setOnDismissListener(d -> draw()).show();
     }
 
-    private RadioButton radio(int id, String label, boolean checked) {
-        RadioButton r = new RadioButton(this);
-        r.setId(id);
-        r.setText(label);
-        r.setTextSize(16);
-        r.setChecked(checked);
-        return r;
+    /** A menu that opens and closes when you tap its + or - title. */
+    private LinearLayout section(LinearLayout box, String title) {
+        TextView head = button("+   " + title, 18, PANEL, PURPLE, null);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(12), dp(4), dp(12), dp(4));
+        body.setVisibility(View.GONE);
+        head.setOnClickListener(v -> {
+            boolean open = body.getVisibility() != View.VISIBLE;
+            body.setVisibility(open ? View.VISIBLE : View.GONE);
+            head.setText((open ? "-   " : "+   ") + title);
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(8), 0, 0);
+        box.addView(head, lp);
+        box.addView(body);
+        return body;
+    }
+
+    private void phraseSection(LinearLayout body) {
+        body.removeAllViews();
+        List<String> phrases = new ArrayList<>(java.util.Arrays.asList(Prefs.PHRASES));
+        String mine = Prefs.custom(this);
+        if (!mine.isEmpty() && !phrases.contains(mine)) phrases.add(mine);
+        body.addView(choices(phrases.toArray(new String[0]),
+                Math.max(0, phrases.indexOf(Prefs.phrase(this))),
+                i -> Prefs.setPhrase(this, phrases.get(i))));
+
+        EditText typed = new EditText(this);
+        typed.setHint("Type your own phrase");
+        typed.setSingleLine(true);
+        typed.setTextColor(Color.WHITE);
+        typed.setHintTextColor(Color.GRAY);
+        body.addView(typed);
+        body.addView(button("Use my phrase", 16, PANEL, PURPLE, v -> {
+            String phrase = Prefs.clean(typed.getText().toString());
+            if (phrase.isEmpty()) { toast("Type a word first"); return; }
+            Prefs.setCustom(this, phrase);
+            Prefs.setPhrase(this, phrase);
+            phraseSection(body);
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+        body.addView(note("Use real words. Short or common words can clip by accident."));
+    }
+
+    private RadioGroup choices(String[] labels, int chosen, java.util.function.IntConsumer pick) {
+        RadioGroup group = new RadioGroup(this);
+        for (int i = 0; i < labels.length; i++) {
+            RadioButton r = new RadioButton(this);
+            r.setId(i + 1);
+            r.setText(labels[i]);
+            r.setTextSize(16);
+            r.setTextColor(Color.WHITE);
+            group.addView(r);
+        }
+        group.check(chosen + 1);
+        group.setOnCheckedChangeListener((g, id) -> pick.accept(id - 1));
+        return group;
+    }
+
+    private TextView note(String s) {
+        TextView t = text(s, 13);
+        t.setAlpha(0.7f);
+        t.setPadding(0, dp(6), 0, dp(6));
+        return t;
     }
 
     /** Opens the headset's gallery; falls back to a list of clips if it won't open. */
