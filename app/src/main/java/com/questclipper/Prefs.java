@@ -15,4 +15,19 @@ final class Prefs {
     static int seconds(Context c) { return p(c).getInt("seconds", 30); }
     static void setPhrase(Context c, String v) { p(c).edit().putString("phrase", v).apply(); }
     static void setSeconds(Context c, int v) { p(c).edit().putInt("seconds", v).apply(); }
+
+    static final int[] SIZES = {720, 1080, 1440};
+
+    static String custom(Context c) { return p(c).getString("custom", ""); }
+    static int size(Context c) { return p(c).getInt("size", 1080); }
+    static boolean tall(Context c) { return p(c).getBoolean("tall", false); }
+    static void setCustom(Context c, String v) { p(c).edit().putString("custom", v).apply(); }
+    static void setSize(Context c, int v) { p(c).edit().putInt("size", v).apply(); }
+    static void setTall(Context c, boolean v) { p(c).edit().putBoolean("tall", v).apply(); }
+
+    /** The voice engine only understands lowercase words. */
+    static String clean(String s) {
+        return s.toLowerCase(java.util.Locale.US).replaceAll("[^a-z' ]", " ")
+                .replaceAll(" +", " ").trim();
+    }
 }
