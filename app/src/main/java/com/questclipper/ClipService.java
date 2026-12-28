@@ -9,16 +9,20 @@ import android.app.Service;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.*;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
+import android.opengl.*;
 import android.os.*;
 import android.provider.MediaStore;
+import android.view.Surface;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.vosk.Model;
 import org.vosk.Recognizer;
@@ -26,16 +30,17 @@ import org.vosk.Recognizer;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.FutureTask;
 
 /** Runs while you play: records screen and sound, listens for the phrase, saves clips. */
 public class ClipService extends Service {
     static volatile boolean running;
     static final String SAVE = "com.questclipper.SAVE", STOP = "com.questclipper.STOP";
 
-    private static final int W = 1920, H = 1080, FPS = 60, RATE = 48000;
-    private static final int VIDEO_BPS = 30_000_000, AUDIO_BPS = 192_000;
+    private static final int FPS = 60, RATE = 48000, AUDIO_BPS = 192_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
@@ -45,6 +50,7 @@ public class ClipService extends Service {
     private AudioRecord game, mic;
     private RingStore ring;
     private ToneGenerator tone;
+    private Cropper cropper;
     private volatile boolean active, saving;
     private Thread videoThread, audioThread, voiceThread;
     private final ArrayBlockingQueue<short[]> speech = new ArrayBlockingQueue<>(100);
@@ -89,20 +95,26 @@ public class ClipService extends Service {
             @Override public void onStop() { stopSelf(); }
         }, main);
 
+        int size = Prefs.size(this);
+        boolean tall = Prefs.tall(this);
+        int w = tall ? size : size * 16 / 9;
+        int h = tall ? size * 16 / 9 : size;
+        int bps = size == 720 ? 16_000_000 : size == 1080 ? 30_000_000 : 45_000_000;
+
         // Room for 2 minutes plus a margin so a save isn't overwritten.
         ring = new RingStore(new File(getCacheDir(), "replay.bin"),
-                (long) (VIDEO_BPS + AUDIO_BPS) / 8 * 165);
+                (long) (bps + AUDIO_BPS) / 8 * 165);
 
-        MediaFormat vf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H);
+        MediaFormat vf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
         vf.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        vf.setInteger(MediaFormat.KEY_BIT_RATE, VIDEO_BPS);
+        vf.setInteger(MediaFormat.KEY_BIT_RATE, bps);
         vf.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
         vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         vf.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000 / FPS);
         video = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
         video.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        android.view.Surface surface = video.createInputSurface();
+        Surface surface = video.createInputSurface();
         video.start();
 
         MediaFormat af = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2);
@@ -114,7 +126,15 @@ public class ClipService extends Service {
         audio.start();
 
         openAudio();
-        display = projection.createVirtualDisplay("clipper", W, H,
+        // Tall clips take the middle of a wide picture, so there are no black bars.
+        int sourceW = w, sourceH = h;
+        if (tall) {
+            sourceW = 2560;
+            sourceH = 1440;
+            cropper = new Cropper();
+            surface = cropper.start(surface, sourceW, sourceH, w, h);
+        }
+        display = projection.createVirtualDisplay("clipper", sourceW, sourceH,
                 getResources().getDisplayMetrics().densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null);
 
@@ -198,25 +218,34 @@ public class ClipService extends Service {
             File dir = new File(getFilesDir(), "model");
             File done = new File(dir, ".ready");
             if (!done.exists()) { copyAssets("model", dir); done.createNewFile(); }
-            try (Model model = new Model(dir.getAbsolutePath());
-                 Recognizer rec = new Recognizer(model, RATE,
-                         "[\"clip that\", \"clip it\", \"save that\", \"[unk]\"]")) {
-                while (active) {
-                    short[] s = speech.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
-                    if (s == null) continue;
-                    // React to the words as they arrive instead of waiting for a pause.
-                    String said = rec.acceptWaveForm(s, s.length)
-                            ? new JSONObject(rec.getResult()).optString("text")
-                            : new JSONObject(rec.getPartialResult()).optString("partial");
-                    if (said.contains(Prefs.phrase(this))) {
-                        save();
-                        rec.reset();
-                    }
-                }
+            try (Model model = new Model(dir.getAbsolutePath())) {
+                while (active) listen(model, Prefs.phrase(this));
             }
         } catch (InterruptedException ignored) {
         } catch (Exception e) {
             toast("Voice commands unavailable. The Save button still works.");
+        }
+    }
+
+    /** Listens until you pick a different phrase. */
+    private void listen(Model model, String phrase) throws Exception {
+        JSONArray words = new JSONArray();
+        for (String w : Prefs.PHRASES) words.put(w);
+        if (!java.util.Arrays.asList(Prefs.PHRASES).contains(phrase)) words.put(phrase);
+        words.put("[unk]");
+        try (Recognizer rec = new Recognizer(model, RATE, words.toString())) {
+            while (active && phrase.equals(Prefs.phrase(this))) {
+                short[] s = speech.poll(200, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (s == null) continue;
+                // React to the words as they arrive instead of waiting for a pause.
+                String said = rec.acceptWaveForm(s, s.length)
+                        ? new JSONObject(rec.getResult()).optString("text")
+                        : new JSONObject(rec.getPartialResult()).optString("partial");
+                if ((" " + said + " ").contains(" " + phrase + " ")) {
+                    save();
+                    rec.reset();
+                }
+            }
         }
     }
 
@@ -319,11 +348,117 @@ public class ClipService extends Service {
         }
         if (display != null) display.release();
         if (projection != null) projection.stop();
+        if (cropper != null) cropper.release();
         for (AudioRecord r : new AudioRecord[]{game, mic}) if (r != null) r.release();
         for (MediaCodec c : new MediaCodec[]{video, audio}) if (c != null) c.release();
         if (ring != null) ring.close();
         if (tone != null) tone.release();
         new File(getCacheDir(), "replay.bin").delete();
         super.onDestroy();
+    }
+
+    /** Draws the middle slice of the wide screen onto a tall video. */
+    private static final class Cropper {
+        private final HandlerThread thread = new HandlerThread("cropper");
+        private Handler handler;
+        private EGLDisplay egl;
+        private EGLContext context;
+        private EGLSurface target;
+        private SurfaceTexture texture;
+        private Surface input;
+
+        Surface start(Surface out, int sourceW, int sourceH, int w, int h) throws Exception {
+            thread.start();
+            handler = new Handler(thread.getLooper());
+            FutureTask<Surface> setup = new FutureTask<>(() -> setUp(out, sourceW, sourceH, w, h));
+            handler.post(setup);
+            return setup.get();
+        }
+
+        private Surface setUp(Surface out, int sourceW, int sourceH, int w, int h) {
+            egl = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            int[] version = new int[2];
+            EGL14.eglInitialize(egl, version, 0, version, 1);
+            int[] want = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                    0x3142 /* recordable */, 1, EGL14.EGL_NONE};
+            EGLConfig[] configs = new EGLConfig[1];
+            EGL14.eglChooseConfig(egl, want, 0, configs, 0, 1, new int[1], 0);
+            context = EGL14.eglCreateContext(egl, configs[0], EGL14.EGL_NO_CONTEXT,
+                    new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            target = EGL14.eglCreateWindowSurface(egl, configs[0], out,
+                    new int[]{EGL14.EGL_NONE}, 0);
+            if (!EGL14.eglMakeCurrent(egl, target, target, context)) {
+                throw new IllegalStateException("tall video is not supported");
+            }
+
+            int program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER,
+                    "attribute vec2 p; uniform mat4 m; uniform float keep; varying vec2 t;"
+                    + "void main() { gl_Position = vec4(p, 0.0, 1.0);"
+                    + "t = (m * vec4(p.x * keep * 0.5 + 0.5, p.y * 0.5 + 0.5, 0.0, 1.0)).xy; }"));
+            GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER,
+                    "#extension GL_OES_EGL_image_external : require\n"
+                    + "precision mediump float; varying vec2 t; uniform samplerExternalOES s;"
+                    + "void main() { gl_FragColor = texture2D(s, t); }"));
+            GLES20.glLinkProgram(program);
+            GLES20.glUseProgram(program);
+
+            int[] id = new int[1];
+            GLES20.glGenTextures(1, id, 0);
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id[0]);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                    GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
+                    GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+
+            FloatBuffer corners = ByteBuffer.allocateDirect(32)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
+            corners.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}).position(0);
+            int p = GLES20.glGetAttribLocation(program, "p");
+            GLES20.glEnableVertexAttribArray(p);
+            GLES20.glVertexAttribPointer(p, 2, GLES20.GL_FLOAT, false, 0, corners);
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "keep"),
+                    ((float) w / h) / ((float) sourceW / sourceH));
+            int m = GLES20.glGetUniformLocation(program, "m");
+            GLES20.glViewport(0, 0, w, h);
+
+            float[] matrix = new float[16];
+            texture = new SurfaceTexture(id[0]);
+            texture.setDefaultBufferSize(sourceW, sourceH);
+            texture.setOnFrameAvailableListener(t -> {
+                t.updateTexImage();
+                t.getTransformMatrix(matrix);
+                GLES20.glUniformMatrix4fv(m, 1, false, matrix, 0);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                EGLExt.eglPresentationTimeANDROID(egl, target, t.getTimestamp());
+                EGL14.eglSwapBuffers(egl, target);
+            }, handler);
+            input = new Surface(texture);
+            return input;
+        }
+
+        private static int shader(int type, String code) {
+            int s = GLES20.glCreateShader(type);
+            GLES20.glShaderSource(s, code);
+            GLES20.glCompileShader(s);
+            return s;
+        }
+
+        void release() {
+            if (handler == null) return;
+            handler.post(() -> {
+                if (texture != null) texture.release();
+                if (input != null) input.release();
+                if (egl != null) {
+                    EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_CONTEXT);
+                    if (target != null) EGL14.eglDestroySurface(egl, target);
+                    if (context != null) EGL14.eglDestroyContext(egl, context);
+                }
+            });
+            thread.quitSafely();
+            try { thread.join(1500); } catch (InterruptedException ignored) { }
+        }
     }
 }
