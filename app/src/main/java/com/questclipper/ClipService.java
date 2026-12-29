@@ -135,9 +135,6 @@ public class ClipService extends Service {
         int sourceW = size * 16 / 9, sourceH = size;
         if (view == 1) {
             sourceW = sourceH = size * 4 / 3;
-        } else if (view == 2 && tall) {
-            sourceW = 2560;
-            sourceH = 1440;
         }
         screen = new Screen();
         Surface input = screen.start(surface, sourceW, sourceH, w, h, view == 2);
