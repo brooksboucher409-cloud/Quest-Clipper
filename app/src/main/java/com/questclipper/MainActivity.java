@@ -179,6 +179,7 @@ public class MainActivity extends Activity {
     }
 
     private void askPermission() {
+        if (!allowed(Prefs.size(this), Prefs.tall(this))) return;
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
@@ -229,10 +230,12 @@ public class MainActivity extends Activity {
         LinearLayout quality = card("Video quality", Prefs.size(this) + "p");
         if (quality != null) {
             String[] names = {"720p  \u2022  smoothest", "1080p  \u2022  recommended",
-                    "1440p  \u2022  sharpest"};
+                    "1440p  \u2022  sharpest, Wide only"};
             for (int i = 0; i < Prefs.SIZES.length; i++) {
                 int s = Prefs.SIZES[i];
-                option(quality, names[i], s == Prefs.size(this), () -> Prefs.setSize(this, s));
+                option(quality, names[i], s == Prefs.size(this), () -> {
+                    if (allowed(s, Prefs.tall(this))) Prefs.setSize(this, s);
+                });
             }
             restartNote(quality);
         }
@@ -240,7 +243,9 @@ public class MainActivity extends Activity {
         LinearLayout shape = card("Video shape", Prefs.tall(this) ? "Tall" : "Wide");
         if (shape != null) {
             option(shape, "Wide", !Prefs.tall(this), () -> Prefs.setTall(this, false));
-            option(shape, "Tall", Prefs.tall(this), () -> Prefs.setTall(this, true));
+            option(shape, "Tall", Prefs.tall(this), () -> {
+                if (allowed(Prefs.size(this), true)) Prefs.setTall(this, true);
+            });
             restartNote(shape);
         }
 
@@ -270,6 +275,13 @@ public class MainActivity extends Activity {
             sound.addView(buttons);
             sound.addView(note("Applies to the next clip you save."));
         }
+    }
+
+    /** Says why if these two settings can't be used together. */
+    private boolean allowed(int size, boolean tall) {
+        String problem = Prefs.problem(size, tall);
+        if (problem != null) toast(problem);
+        return problem == null;
     }
 
     private void nudge(int by) {

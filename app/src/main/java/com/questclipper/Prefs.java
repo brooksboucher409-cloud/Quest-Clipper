@@ -32,6 +32,28 @@ final class Prefs {
     static int offset(Context c) { return p(c).getInt("offset", 0); }
     static void setOffset(Context c, int v) { p(c).edit().putInt("offset", v).apply(); }
 
+    /** The settings that can't be used together, or null if this pair is fine. */
+    static String problem(int size, boolean tall) {
+        int w = tall ? size : size * 16 / 9;
+        int h = tall ? size * 16 / 9 : size;
+        // 1440 x 2560 came out scrambled on a real headset.
+        boolean bad = size == 1440 && tall;
+        if (!bad) {
+            // Also ask the headset's video chip about this size.
+            android.media.MediaCodec codec = null;
+            try {
+                codec = android.media.MediaCodec.createEncoderByType("video/avc");
+                bad = !codec.getCodecInfo().getCapabilitiesForType("video/avc")
+                        .getVideoCapabilities().isSizeSupported(w, h);
+            } catch (Exception ignored) {
+            } finally {
+                if (codec != null) codec.release();
+            }
+        }
+        return bad ? "Can't use the combination of " + size + "p and "
+                + (tall ? "Tall" : "Wide") : null;
+    }
+
     /** The voice engine only understands lowercase words. */
     static String clean(String s) {
         return s.toLowerCase(java.util.Locale.US).replaceAll("[^a-z' ]", " ")
