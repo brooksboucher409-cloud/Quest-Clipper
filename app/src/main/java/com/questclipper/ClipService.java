@@ -82,7 +82,7 @@ public class ClipService extends Service {
                 new Intent(this, ClipService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(this, "rec")
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("Quest Clipper is recording")
+                .setContentTitle("Clip Core is recording")
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
                 .build();
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
@@ -381,7 +381,7 @@ public class ClipService extends Service {
         ContentValues v = new ContentValues();
         v.put(MediaStore.Video.Media.DISPLAY_NAME, "clip_" + System.currentTimeMillis() + ".mp4");
         v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-        v.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/QuestClipper");
+        v.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/ClipCore");
         v.put(MediaStore.Video.Media.IS_PENDING, 1);
         Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
         boolean ok = false;

@@ -97,7 +97,7 @@ public class MainActivity extends Activity {
 
         LinearLayout top = row();
         LinearLayout titles = column();
-        TextView name = text("QUEST CLIPPER", 22, WHITE, true);
+        TextView name = text("CLIP CORE", 22, WHITE, true);
         name.setLetterSpacing(0.12f);
         titles.addView(name);
         titles.addView(text("Instant replay", 13, MUTED, false));
@@ -380,7 +380,7 @@ public class MainActivity extends Activity {
                                 .setDataAndType(uris.get(i), "video/mp4")
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
                     } catch (Exception e) {
-                        toast("Find it in Files, under Movies/QuestClipper");
+                        toast("Find it in Files, under Movies/ClipCore");
                     }
                 }).show();
     }
