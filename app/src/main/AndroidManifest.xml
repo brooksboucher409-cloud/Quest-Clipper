@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:installLocation="auto">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
     <application android:label="Clip Core"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s" />
         <!-- A flat pop-up window in the headset, not a 3D world. -->
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTask"
+            android:excludeFromRecents="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <layout android:defaultWidth="480dp" android:defaultHeight="560dp" />
             <intent-filter>
