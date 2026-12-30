@@ -16,10 +16,10 @@ final class Prefs {
     static void setPhrase(Context c, String v) { p(c).edit().putString("phrase", v).apply(); }
     static void setSeconds(Context c, int v) { p(c).edit().putInt("seconds", v).apply(); }
 
-    static final int[] SIZES = {720, 1080, 1440};
+    static final int[] SIZES = {720, 1080};
 
     static String custom(Context c) { return p(c).getString("custom", ""); }
-    static int size(Context c) { return p(c).getInt("size", 1080); }
+    static int size(Context c) { return Math.min(1080, p(c).getInt("size", 1080)); }
     static boolean tall(Context c) { return p(c).getBoolean("tall", false); }
     static void setCustom(Context c, String v) { p(c).edit().putString("custom", v).apply(); }
     static void setSize(Context c, int v) { p(c).edit().putInt("size", v).apply(); }

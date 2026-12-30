@@ -9,14 +9,12 @@ import android.app.Service;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.*;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
-import android.opengl.*;
 import android.os.*;
 import android.provider.MediaStore;
 import android.view.Surface;
@@ -30,18 +28,16 @@ import org.vosk.Recognizer;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.FloatBuffer;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.FutureTask;
 
 /** Runs while you play: records screen and sound, listens for the phrase, saves clips. */
 public class ClipService extends Service {
     static volatile boolean running;
     static final String SAVE = "com.questclipper.SAVE", STOP = "com.questclipper.STOP";
 
-    private static final int FPS = 60, RATE = 48000, AUDIO_BPS = 192_000;
+    private static final int FPS = 30, RATE = 48000, AUDIO_BPS = 192_000;
     private static final int CHUNK = 1024; // sound frames handled at a time (one AAC frame)
     /** New pictures per second the headset is really sending. */
     static volatile int fps;
@@ -54,8 +50,7 @@ public class ClipService extends Service {
     private AudioRecord game, mic;
     private RingStore ring;
     private ToneGenerator tone;
-    private Screen screen;
-    private volatile boolean active, saving;
+        private volatile boolean active, saving;
     private Thread videoThread, audioThread, voiceThread;
     private final ArrayBlockingQueue<short[]> speech = new ArrayBlockingQueue<>(200);
     private final ArrayDeque<Long> soundTimes = new ArrayDeque<>();
@@ -102,24 +97,25 @@ public class ClipService extends Service {
 
         int size = Prefs.size(this);
         boolean tall = Prefs.tall(this);
-        int view = Prefs.view(this);
         int w = tall ? size : size * 16 / 9;
         int h = tall ? size * 16 / 9 : size;
-        int bps = size == 720 ? 14_000_000 : size == 1080 ? 24_000_000 : 35_000_000;
+        int bps = size == 720 ? 10_000_000 : 16_000_000;
 
         // Room for 2 minutes plus a margin so a save isn't overwritten.
         ring = new RingStore(new File(getCacheDir(), "replay.bin"),
                 (long) (bps + AUDIO_BPS) / 8 * 180);
 
+        // The simple path from the first version: the headset draws straight into the
+        // video encoder, with no extra graphics step in between.
+        MediaFormat vf = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
+        vf.setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        vf.setInteger(MediaFormat.KEY_BIT_RATE, bps);
+        vf.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
+        vf.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        vf.setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000 / FPS);
         video = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-        try {
-            video.configure(videoSettings(w, h, bps, true), null, null,
-                    MediaCodec.CONFIGURE_FLAG_ENCODE);
-        } catch (Exception e) {
-            video.reset();
-            video.configure(videoSettings(w, h, bps, false), null, null,
-                    MediaCodec.CONFIGURE_FLAG_ENCODE);
-        }
+        video.configure(vf, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         Surface surface = video.createInputSurface();
         video.start();
 
@@ -131,18 +127,10 @@ public class ClipService extends Service {
         audio.configure(af, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         audio.start();
 
-        // What we ask the headset for. The picture is then fitted into the video.
-        int sourceW = size * 16 / 9, sourceH = size;
-        if (view == 1) {
-            sourceW = sourceH = size * 4 / 3;
-        }
-        screen = new Screen();
-        Surface input = screen.start(surface, sourceW, sourceH, w, h, view == 2);
-
         openAudio();
-        display = projection.createVirtualDisplay("clipper", sourceW, sourceH,
+        display = projection.createVirtualDisplay("clipper", w, h,
                 getResources().getDisplayMetrics().densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, input, null, null);
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null);
 
         active = true;
         videoThread = new Thread(() -> { while (active) drain(video, 0, 10_000); });
@@ -151,24 +139,6 @@ public class ClipService extends Service {
         videoThread.start();
         audioThread.start();
         voiceThread.start();
-    }
-
-    private static MediaFormat videoSettings(int w, int h, int bps, boolean best) {
-        MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h);
-        f.setInteger(MediaFormat.KEY_COLOR_FORMAT,
-                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_BIT_RATE, bps);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE, FPS);
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-        if (best) {
-            f.setInteger(MediaFormat.KEY_PROFILE,
-                    MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
-            f.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel52);
-            f.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
-            f.setInteger(MediaFormat.KEY_PRIORITY, 0); // real time
-            f.setInteger(MediaFormat.KEY_OPERATING_RATE, 90);
-        }
-        return f;
     }
 
     private void openAudio() {
@@ -238,6 +208,22 @@ public class ClipService extends Service {
         }
     }
 
+    private long clockGap, countFrom;
+    private int count;
+
+    /** Puts pictures on the sound's clock if needed, and counts frames per second. */
+    private long videoTime(long pts) {
+        long now = System.nanoTime() / 1000;
+        if (Math.abs(now - (pts + clockGap)) > 1_000_000) clockGap = now - pts;
+        count++;
+        if (now - countFrom >= 2_000_000) {
+            if (countFrom > 0) fps = (int) Math.round(count * 1e6 / (now - countFrom));
+            countFrom = now;
+            count = 0;
+        }
+        return pts + clockGap;
+    }
+
     /** Moves everything the encoder has finished into the replay file. */
     private void drain(MediaCodec codec, int track, long waitUs) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -252,6 +238,7 @@ public class ClipService extends Service {
                 if (info.size > 0 && !config) {
                     long pts = info.presentationTimeUs;
                     if (track == 1 && !soundTimes.isEmpty()) pts = soundTimes.poll();
+                    if (track == 0) pts = videoTime(pts);
                     ByteBuffer b = codec.getOutputBuffer(out);
                     b.position(info.offset);
                     b.limit(info.offset + info.size);
@@ -454,238 +441,11 @@ public class ClipService extends Service {
         }
         if (display != null) display.release();
         if (projection != null) projection.stop();
-        if (screen != null) screen.release();
         for (AudioRecord r : new AudioRecord[]{game, mic}) if (r != null) r.release();
         for (MediaCodec c : new MediaCodec[]{video, audio}) if (c != null) c.release();
         if (ring != null) ring.close();
         if (tone != null) tone.release();
         new File(getCacheDir(), "replay.bin").delete();
         super.onDestroy();
-    }
-
-    /**
-     * Takes each picture from the headset, fits it into the video and stamps it with
-     * the same clock as the sound.
-     */
-    private final class Screen {
-        private final HandlerThread thread =
-                new HandlerThread("screen", android.os.Process.THREAD_PRIORITY_DISPLAY);
-        private Handler handler;
-        private EGLDisplay egl;
-        private EGLContext context;
-        private EGLSurface target;
-        private SurfaceTexture texture;
-        private Surface input;
-
-        private int picture, soft, sharp, blurTexture, blurBuffer;
-        private int sourceW, sourceH, w, h;
-        private boolean fill, started;
-        private final float[] matrix = new float[16];
-        private long offset = Long.MIN_VALUE, lastPts, lastDraw, due, countFrom;
-        private int count, failures;
-        private static final int SMALL = 160;
-
-        private final Runnable still = new Runnable() {
-            @Override public void run() {
-                // Nothing moved for a moment: repeat the picture so the video keeps going.
-                long now = System.nanoTime() / 1000;
-                if (started && now - lastDraw > 100_000) {
-                    draw(now);
-                    fps = 0;
-                }
-                handler.postDelayed(this, 50);
-            }
-        };
-
-        Surface start(Surface out, int sw, int sh, int width, int height, boolean crop)
-                throws Exception {
-            sourceW = sw; sourceH = sh; w = width; h = height; fill = crop;
-            thread.start();
-            handler = new Handler(thread.getLooper());
-            FutureTask<Surface> setup = new FutureTask<>(() -> setUp(out));
-            handler.post(setup);
-            return setup.get();
-        }
-
-        private Surface setUp(Surface out) {
-            egl = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
-            int[] version = new int[2];
-            EGL14.eglInitialize(egl, version, 0, version, 1);
-            int[] want = {EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-                    EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-                    0x3142 /* recordable */, 1, EGL14.EGL_NONE};
-            EGLConfig[] configs = new EGLConfig[1];
-            EGL14.eglChooseConfig(egl, want, 0, configs, 0, 1, new int[1], 0);
-            // Ask for a high GPU priority so a heavy game doesn't starve the recording.
-            context = EGL14.eglCreateContext(egl, configs[0], EGL14.EGL_NO_CONTEXT,
-                    new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2,
-                            0x3100, 0x3101, EGL14.EGL_NONE}, 0);
-            if (context == null || EGL14.EGL_NO_CONTEXT.equals(context)) {
-                context = EGL14.eglCreateContext(egl, configs[0], EGL14.EGL_NO_CONTEXT,
-                        new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
-            }
-            target = EGL14.eglCreateWindowSurface(egl, configs[0], out,
-                    new int[]{EGL14.EGL_NONE}, 0);
-            if (!EGL14.eglMakeCurrent(egl, target, target, context)) {
-                throw new IllegalStateException("this video size is not supported");
-            }
-
-            String vertex = "attribute vec2 p; uniform mat4 m; uniform vec2 keep;"
-                    + "varying vec2 t; void main() { gl_Position = vec4(p, 0.0, 1.0);"
-                    + "t = (m * vec4(p * keep * 0.5 + 0.5, 0.0, 1.0)).xy; }";
-            String head = "#extension GL_OES_EGL_image_external : require\n"
-                    + "precision mediump float; varying vec2 t; uniform samplerExternalOES s;";
-            picture = program(vertex, head
-                    + "void main() { gl_FragColor = texture2D(s, t); }");
-            // A dim, blurred copy that fills the space around the picture.
-            soft = program(vertex, head
-                    + "void main() { vec3 c = vec3(0.0);"
-                    + "for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++)"
-                    + "c += texture2D(s, t + vec2(float(x), float(y)) * 0.012).rgb;"
-                    + "gl_FragColor = vec4(c / 25.0 * 0.4, 1.0); }");
-            sharp = program(vertex, "precision mediump float; varying vec2 t;"
-                    + "uniform sampler2D s; void main() { gl_FragColor = texture2D(s, t); }");
-
-            int[] id = new int[2];
-            GLES20.glGenTextures(2, id, 0);
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id[0]);
-            smooth(GLES11Ext.GL_TEXTURE_EXTERNAL_OES);
-            blurTexture = id[1];
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexture);
-            smooth(GLES20.GL_TEXTURE_2D);
-            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, SMALL, SMALL, 0,
-                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
-            int[] fb = new int[1];
-            GLES20.glGenFramebuffers(1, fb, 0);
-            blurBuffer = fb[0];
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurBuffer);
-            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-                    GLES20.GL_TEXTURE_2D, blurTexture, 0);
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-
-            FloatBuffer corners = ByteBuffer.allocateDirect(32)
-                    .order(ByteOrder.nativeOrder()).asFloatBuffer();
-            corners.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}).position(0);
-            GLES20.glEnableVertexAttribArray(0);
-            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, corners);
-
-            texture = new SurfaceTexture(id[0]);
-            texture.setDefaultBufferSize(sourceW, sourceH);
-            texture.setOnFrameAvailableListener(t -> frame(), handler);
-            input = new Surface(texture);
-            handler.post(still);
-            return input;
-        }
-
-        private void frame() {
-            if (!active && started) return;
-            texture.updateTexImage();
-            texture.getTransformMatrix(matrix);
-            started = true;
-            long now = System.nanoTime() / 1000;
-            // Keep the headset's own even spacing, but on the same clock as the sound.
-            long source = texture.getTimestamp() / 1000;
-            long gap = now - source;
-            if (offset == Long.MIN_VALUE || Math.abs(gap - offset) > 100_000) offset = gap;
-            else offset += (gap - offset) / 50;
-            long pts = source > 0 ? source + offset : now;
-
-            count++;
-            if (now - countFrom >= 2_000_000) {
-                if (countFrom > 0) fps = (int) Math.round(count * 1e6 / (now - countFrom));
-                countFrom = now;
-                count = 0;
-            }
-            // Up to 72 a second; anything faster is more than the encoder should carry.
-            long step = 1_000_000 / 72;
-            if (pts < due - 2_000) return;
-            due = Math.max(due + step, pts);
-            draw(pts);
-        }
-
-        private void draw(long pts) {
-            pts = Math.max(pts, lastPts + 1000);
-            lastPts = pts;
-            lastDraw = System.nanoTime() / 1000;
-            float shape = (float) w / h, sourceShape = (float) sourceW / sourceH;
-            // Part of the source that fills the whole video without stretching.
-            float kx = Math.min(1, shape / sourceShape), ky = Math.min(1, sourceShape / shape);
-            if (fill) {
-                pass(picture, 0, 0, w, h, kx, ky, false);
-            } else {
-                float scale = Math.min((float) w / sourceW, (float) h / sourceH);
-                int vw = Math.round(sourceW * scale), vh = Math.round(sourceH * scale);
-                if (w - vw > 2 || h - vh > 2) {
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, blurBuffer);
-                    pass(soft, 0, 0, SMALL, SMALL, kx, ky, false);
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
-                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blurTexture);
-                    pass(sharp, 0, 0, w, h, 1, 1, true);
-                }
-                pass(picture, (w - vw) / 2, (h - vh) / 2, vw, vh, 1, 1, false);
-            }
-            EGLExt.eglPresentationTimeANDROID(egl, target, pts * 1000);
-            if (EGL14.eglSwapBuffers(egl, target)) {
-                failures = 0;
-            } else if (++failures == 30) {
-                toast("Recording hit a problem. Tap Stop replay, then Start.");
-            }
-        }
-
-        private final float[] plain = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-
-        private void pass(int program, int x, int y, int vw, int vh, float kx, float ky,
-                boolean flat) {
-            GLES20.glUseProgram(program);
-            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "m"), 1, false,
-                    flat ? plain : matrix, 0);
-            GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "keep"), kx, ky);
-            GLES20.glViewport(x, y, vw, vh);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-        }
-
-        private void smooth(int kind) {
-            GLES20.glTexParameteri(kind, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(kind, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(kind, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-            GLES20.glTexParameteri(kind, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-        }
-
-        private int program(String vertex, String fragment) {
-            int program = GLES20.glCreateProgram();
-            GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, vertex));
-            GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER, fragment));
-            GLES20.glBindAttribLocation(program, 0, "p");
-            GLES20.glLinkProgram(program);
-            return program;
-        }
-
-        private int shader(int type, String code) {
-            int s = GLES20.glCreateShader(type);
-            GLES20.glShaderSource(s, code);
-            GLES20.glCompileShader(s);
-            return s;
-        }
-
-        void release() {
-            if (handler == null) return;
-            handler.post(() -> {
-                handler.removeCallbacks(still);
-                started = false;
-                if (texture != null) {
-                    texture.setOnFrameAvailableListener(null);
-                    texture.release();
-                }
-                if (input != null) input.release();
-                if (egl != null) {
-                    EGL14.eglMakeCurrent(egl, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
-                            EGL14.EGL_NO_CONTEXT);
-                    if (target != null) EGL14.eglDestroySurface(egl, target);
-                    if (context != null) EGL14.eglDestroyContext(egl, context);
-                }
-            });
-            thread.quitSafely();
-            try { thread.join(1500); } catch (InterruptedException ignored) { }
-        }
     }
 }

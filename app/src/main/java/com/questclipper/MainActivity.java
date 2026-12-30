@@ -42,7 +42,6 @@ public class MainActivity extends Activity {
     private static final int WHITE = 0xFFFFFFFF, MUTED = 0xFFA9AFD0, CARD = 0xCC151A33,
             EDGE = 0x33FFFFFF, VIOLET = 0xFF7C5CFF, INDIGO = 0xFF4A3FD1,
             RED = 0xFFFF4D67, DEEPRED = 0xFFC01F45, GREEN = 0xFF4ADE9C;
-    private static final String[] VIEWS = {"Whole picture", "More up and down", "Zoomed in"};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private LinearLayout page;
@@ -229,8 +228,7 @@ public class MainActivity extends Activity {
 
         LinearLayout quality = card("Video quality", Prefs.size(this) + "p");
         if (quality != null) {
-            String[] names = {"720p  \u2022  smoothest", "1080p  \u2022  recommended",
-                    "1440p  \u2022  sharpest, Wide only"};
+            String[] names = {"720p  \u2022  smoothest", "1080p  \u2022  recommended"};
             for (int i = 0; i < Prefs.SIZES.length; i++) {
                 int s = Prefs.SIZES[i];
                 option(quality, names[i], s == Prefs.size(this), () -> {
@@ -247,16 +245,6 @@ public class MainActivity extends Activity {
                 if (allowed(Prefs.size(this), true)) Prefs.setTall(this, true);
             });
             restartNote(shape);
-        }
-
-        LinearLayout view = card("Camera view", VIEWS[Prefs.view(this)]);
-        if (view != null) {
-            for (int i = 0; i < VIEWS.length; i++) {
-                int v = i;
-                option(view, VIEWS[i], Prefs.view(this) == i, () -> Prefs.setView(this, v));
-            }
-            view.addView(note("Try \u201CMore up and down\u201D if you can't see your arms."));
-            restartNote(view);
         }
 
         int ms = Prefs.offset(this);
