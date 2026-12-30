@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
-    <application android:label="Quest Clipper"
+    <application android:label="Clip Core"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <!-- A flat pop-up window in the headset, not a 3D world. -->
         <activity android:name=".MainActivity" android:exported="true"
