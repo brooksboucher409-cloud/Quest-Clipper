@@ -55,3 +55,10 @@ tasks.register('speechModel') {
     }
 }
 preBuild.dependsOn 'speechModel'
+
+// Puts icon.png where Android looks for the app's icon.
+tasks.register('appIcon', Copy) {
+    from 'icon.png'
+    into 'src/main/res/drawable-nodpi'
+}
+preBuild.dependsOn 'appIcon'
