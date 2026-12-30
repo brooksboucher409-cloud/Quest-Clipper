@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
-    <application android:label="Clip Core"
+    <application android:label="Clip Core" android:icon="@drawable/icon"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest3|quest3s" />
         <!-- A flat pop-up window in the headset, not a 3D world. -->
